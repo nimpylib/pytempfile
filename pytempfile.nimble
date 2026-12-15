@@ -22,9 +22,11 @@ template pylib(x, ver) =
   requires if pylibPre == "": x & ver
            else: pylibPre & x
 
+pylib "handy_sugars", " ^= 0.1.0"
+pylib "nimpatch", " ^= 0.1.0"
 pylib "jscompat", " ^= 0.1.5"
 pylib "posixos", " ^= 0.1.0"
-pylib "pyio_open", " ^= 0.1.0"
+pylib "pyio", " ^= 0.1.0"
 pylib "pyerrors", " ^= 0.1.0"
 
 

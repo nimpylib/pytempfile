@@ -1,15 +1,16 @@
 
-import std/os except fileExists, dirExists
+import std/macros
+import std/os except fileExists, dirExists, removeFile
 import std/random
 import std/options
 
+import pkg/nimpatch/destroyPatch
+import pkg/handy_sugars/assumes
 import pkg/jscompat/envvars
 import pkg/posixos as n_os
 import pkg/pyerrors/oserr
 
-const hasIO = not defined(js)  #TODO:io
-when hasIO:
-  import pkg/pyio_open as io
+import pkg/pyio as io
 
 const
   True = true
@@ -61,7 +62,7 @@ proc candidate_tempdir_list(): seq[string] =
 
     # First, try the environment.
     for envname in ["TMPDIR", "TEMP", "TMP"]:
-        let dirname = getenv(envname)
+        let dirname = getEnvCompat(envname)
         if dirname.len > 0: result.add dirname
 
     # Failing that, try OS-specific locations.
@@ -116,7 +117,7 @@ proc get_default_tempdir(): string =
         else: n_os.path.abspath(ori_dir)
         # Try only a few names per directory.
         for name in namer.items 100:
-            let filename = path.join(dir, name)
+            let filename = n_os.path.join(dir, name)
             try:
                 let fd =
                   try: n_os.open(filename, bin_openflags, 0o600)
@@ -130,7 +131,7 @@ proc get_default_tempdir(): string =
                 return dir
             # except PermissionError:
             except OSError:
-                when defined(windows):
+                when DWin:
                   if n_os.path.isdir(dir) and
                       access(dir, W_OK):
                     # This exception is thrown when a directory with the chosen name
@@ -177,57 +178,56 @@ proc sanitize_params(prefix, suffix, dir: SOption): tuple[prefix, suffix, dir: s
   result.prefix = prefix.get templ
   result.dir = dir.get gettempdir()
 
-when hasIO:
-  type
-    TemporaryFileCloser*[IO: IOBase] = ref object
-      file*: IO
-      name*: string
-      delete, close_called: bool
-    
-    TemporaryFileWrapper*[IO] = object
-      closer: TemporaryFileCloser[IO]
+type
+  TemporaryFileCloser*[IO: IOBase] = ref object
+    file*: IO
+    name*: string
+    delete, close_called: bool
+  
+  TemporaryFileWrapper*[IO] = object
+    closer: TemporaryFileCloser[IO]
 
-  template name*(self: TemporaryFileWrapper): string = self.closer.name
+template name*(self: TemporaryFileWrapper): string = self.closer.name
 
-  import std/macros
-  macro gen(opName: untyped): untyped =
-    let selfId = ident"self"
-    quote do:
-      template `opName`*[IO](`selfId`: TemporaryFileWrapper[IO],
-      args: varargs[typed]): untyped = unpackVarargs `selfId`.closer.file.`opName`, args
+macro gen(opName: untyped): untyped =
+  let selfId = ident"self"
+  quote do:
+    template `opName`*[IO](`selfId`: TemporaryFileWrapper[IO],
+    args: varargs[typed]): untyped = unpackVarargs `selfId`.closer.file.`opName`, args
 
-  gen write
-  proc flush*[IO](self: TemporaryFileWrapper[IO]) = flush(self.closer.file)
-  gen read
-  gen readline
-  gen seek
-  gen tell
+gen write
+proc flush*[IO](self: TemporaryFileWrapper[IO]) = flush(self.closer.file)
+gen read
+gen readline
+gen seek
+gen tell
 
-  proc close*[IO](self: TemporaryFileCloser[IO], unlink=os.removeFile) =
-    try:
-        var f = self.file
-        f.close()
-    finally:
-        if self.delete:
-            unlink(self.name)
+proc os_unlink(s: string) {.raises:[OSError].} = n_os.remove(s)
+proc close*[IO](self: TemporaryFileCloser[IO],
+    unlink = os_unlink) =
+  try:
+      var f = self.file
+      f.close()
+  finally:
+      if self.delete:
+          unlink(self.name)
 
-  proc close*(t: TemporaryFileWrapper) =
-    t.closer.close()
-
-
-  proc newTemporaryFileCloser[IO](file: IO, name: string, delete=True): TemporaryFileCloser[IO] =
-    new result
-    result.file = file
-    result.name = name
-    result.delete = delete
-    result.close_called = false
+proc close*(t: TemporaryFileWrapper) =
+  t.closer.close()
 
 
-  proc newTemporaryFileWrapper[IO](closer: TemporaryFileCloser[IO]): TemporaryFileWrapper[IO] =
-    result.closer = closer
+proc newTemporaryFileCloser[IO](file: IO, name: string, delete=True): TemporaryFileCloser[IO] =
+  new result
+  result.file = file
+  result.name = name
+  result.delete = delete
+  result.close_called = false
 
-when hasIO:
- template NamedTemporaryFile*(mode: static[string|char] = "w+b", buffering = -1,
+
+proc newTemporaryFileWrapper[IO](closer: TemporaryFileCloser[IO]): TemporaryFileWrapper[IO] =
+  result.closer = closer
+
+template NamedTemporaryFile*(mode: static[string|char] = "w+b", buffering = -1,
     encoding=DefEncoding,
     newline=DefNewLine, suffix=sNone, prefix=sNone,
     dir=sNone, delete=True, errors=DefErrors): TemporaryFileWrapper =
@@ -298,13 +298,6 @@ proc close*(self: TemporaryDirectoryWrapper) =
 proc enter*(t: TemporaryDirectoryWrapper): PyStr = str t.name
 proc exit*(t: TemporaryDirectoryWrapper) = t.close()
 
-template sinceNim(ma, mi, pa): bool =
-  (NimMajor, NimMinor, NimPatch) >= (ma, mi, pa)
-const Js = defined(js)
-when not Js and sinceNim(2,1,1) or
-    Js and sinceNim(2,3,2):
-  ## XXX: FIXED-NIM-BUG: though nimAllowNonVarDestructor is defined at least since 2.0.6,
-  ## it still cannot be compiled till about 2.1.1
-  proc `=destroy`*(self: TemporaryDirectoryWrapper) = self.close()
-else:
-  proc `=destroy`*(self: var TemporaryDirectoryWrapper) = self.close()
+defdestroy TemporaryDirectoryWrapper:
+  self.close()
+
